@@ -24,6 +24,14 @@ example {α : Type u} (a : seedCarrier α) : True := by
   change b = a → True
   sorry
 """
+# The source goal has both Nat and Int arithmetic. Its pretty form can
+# omit the coercions inside abs, so re-elaboration can look for AddGroup Nat.
+# Check this closed spelling against the captured goal before replaying it.
+PUTNAM_2008_B6_SEED = """∀ (n k : Nat) (_ : n > 0 ∧ k > 0),
+  Odd (Set.ncard {s : Equiv.Perm (Fin n) |
+    ∀ i : Fin n, |((s i : Fin n) : Int) - (i : Int)| ≤ (k : Int)}) ↔
+  (Nat.ModEq (2 * k + 1) n 0 ∨ Nat.ModEq (2 * k + 1) n 1)"""
+
 OPTIONS = ("options.set", {"printExprAST": True, "printExprModelAST": True})
 
 
@@ -155,16 +163,33 @@ def putnam_cases(directory, baseline):
         if baseline:
             (old,), proc = call(frontend(source), repl=baseline, imports=imports)
             assert old["error"] == "internal" and f"unknown constant '{helper}'" in proc.stderr
-        (option, response), proc = call(OPTIONS, frontend(source), imports=imports)
+        commands = [OPTIONS, frontend(source)]
+        typed_seed = PUTNAM_2008_B6_SEED if theorem == "putnam_2008_b6" else None
+        if typed_seed is not None:
+            # This fixture has one captured goal, state 0. Revert the local
+            # context so Lean checks the entire closed statement, not just
+            # the target with its binders already assumed.
+            commands.append(("goal.tactic", {
+                "stateId": 0,
+                "tactic": f"revert n k hnk; change {typed_seed}",
+            }))
+        (_, response, *checks), proc = call(*commands, imports=imports)
         if not supported:
             assert proc.returncode != 0 and response["error"] == "internal"
             assert helper in proc.stderr and "sorryAx" in proc.stderr, proc.stderr
+            print(f"{theorem}: source answer placeholder rejected")
             continue
         assert proc.returncode == 0, proc.stderr
         goal = captured(response)
         assert helper not in json.dumps(goal), goal
-        (replay,), proc = call(("goal.start", {"expr": rendered_seed(goal)}), imports=imports)
-        assert proc.returncode == 0 and replay.get("stateId") == 0, replay
+        if typed_seed is not None:
+            assert [unit["goalStateId"] for unit in response["units"] if unit["goals"]] == [0]
+            (equivalent,) = checks
+            assert "nextStateId" in equivalent, (theorem, equivalent)
+            assert not equivalent["hasSorry"] and not equivalent["hasUnsafe"], (theorem, equivalent)
+        seed = typed_seed if typed_seed is not None else rendered_seed(goal)
+        (replay,), proc = call(("goal.start", {"expr": seed}), imports=imports)
+        assert proc.returncode == 0 and replay.get("stateId") == 0, (theorem, replay)
         print(f"{theorem}: native capture and fresh-session replay passed")
 
 

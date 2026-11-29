@@ -33,7 +33,11 @@ lake env python3 scripts/test_portable_source_export.py
 
 Pass `--baseline /path/to/unpatched/repl` to compare wire output and reproduce
 the pre-patch failure. With the pinned compiled Mathlib also on `LEAN_PATH`,
-pass `--putnam-dir /path/to/lean4/src` for the two helper cases and the
-admitted-answer rejection case. The native harness reconstructs the seed
-from the REPL pretty fields. It does not replace validation with the
-unchanged application's installed client and renderer.
+use `--putnam-dir /path/to/PutnamBench/lean4/src` at PutnamBench revision
+`8aaccf8c40e0db1e69a3c808166d9d09b0109703` for the two helper cases and the
+admitted-answer rejection case. The harness normally reconstructs the
+seed from the REPL pretty fields. For `putnam_2008_b6` it uses an
+explicitly typed seed to preserve the integer subtraction: Lean checks
+definitional equality against the closed captured statement before the
+seed is sent to a fresh REPL. This is a native regression, separate from
+validation with the unchanged application's installed client and renderer.
