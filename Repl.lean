@@ -63,8 +63,13 @@ private def dispatch (command: Protocol.Command): MainM Lean.Json := do
   where
   errorCommand := errorI "command"
   errorIndex := errorI "index"
-  newGoalState (goalState: GoalState) : MainM Nat := do
-    let goalState := (← requireValidation (validateSnapshot goalState)).state
+  newGoalState (goalState: GoalState) (portable : Bool := false) : MainM Nat := do
+    let checked ← requireValidation (validateSnapshot goalState)
+    if portable && checked.hasSorry then
+      throwError "Portable frontend export contains a retained admission (sorryAx)"
+    if portable && checked.hasUnsafe then
+      throwError "Portable frontend export contains a retained unsafe dependency"
+    let goalState := checked.state
     let state ← get
     let stateId := state.nextId
     set { state with
@@ -315,24 +320,37 @@ private def dispatch (command: Protocol.Command): MainM Lean.Json := do
           []
       let messages ← step.messageStrings
       return (boundary, invocations?, sorrys, messages)
-    let units ← withCommandPhase "observe" <| li.mapM λ (boundary, invocations?, sorrys, messages) => do
-      let (goalStateId?, goals) ← if sorrys.isEmpty then do
-          pure (.none, #[])
+    let captures ← withCommandPhase "observe" <| li.mapM λ (boundary, invocations?, sorrys, messages) => do
+      let (goalStateId?, goals, expanded) ← if sorrys.isEmpty then do
+          pure (.none, #[], false)
         else do
-          let goalState ← runMetaInMainM $ Frontend.sorrysToGoalState sorrys
-          let stateId ← newGoalState goalState
-          let goals ← goalSerialize goalState options
-          pure (.some stateId, goals)
-      return {
+          let (goalState, expanded) ← runMetaInMainM $ Frontend.exportSorrys sorrys
+          let stateId ← newGoalState goalState (portable := expanded)
+          -- Inlined kernel lambdas can no longer rely on the source definition
+          -- to supply a binder type when the pretty expression is replayed.
+          let goals ← if expanded then
+            Lean.withOptions (·.setBool `pp.funBinderTypes true) <| goalSerialize goalState options
+          else goalSerialize goalState options
+          pure (.some stateId, goals, expanded)
+      return (({
         boundary,
         invocations?,
         goalStateId?,
         goals,
         messages,
-      }
-    let result : Protocol.FrontendProcessResult := { units }
+      } : Protocol.CompilationUnit), expanded)
+    let result : Protocol.FrontendProcessResult := { units := captures.map Prod.fst }
+    -- Keep the previous output for unexpanded captures. Limit the entire
+    -- portable response before publishing any staged IDs or writing a file.
+    let encoded? ← if captures.any Prod.snd || args.outputFile?.isSome then
+      withCommandPhase "serialize" do
+        let encoded := (Lean.toJson result).compress
+        if captures.any Prod.snd && encoded.utf8ByteSize > 8 * 1024 * 1024 then
+          throwError "Portable frontend export exceeds the serialized response size limit"
+        pure (some encoded)
+      else pure none
     if let some outputFile := args.outputFile? then
-      IO.FS.writeFile outputFile (Lean.Json.compress (Lean.toJson result))
+      IO.FS.writeFile outputFile (encoded?.getD "")
       return .ok { units := [] }
     else
       return .ok result

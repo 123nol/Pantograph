@@ -171,6 +171,19 @@ private def tests : MainM LSpec.TestSeq := do
   let receipt ← execute (command "goal.certify" [("stateId", toJson proven)])
   tests := tests ++ LSpec.test "a state changed before exhaustion is restored and still certifies"
     (field receipt "status" == "certified")
+  -- The first capture stages an ID before the second hits an unsupported
+  -- dependency. The existing fatal frontend path must discard that ID.
+  let frontendEntry ← get
+  let badExport ← executeCommand (command "frontend.process" [
+    ("file", .str "example : True := sorry\naxiom transferAx : Nat\nexample : transferAx = 0 := sorry"),
+    ("sorrys", .bool true), ("invocations", .bool false)])
+  tests := tests ++ LSpec.test "an unsupported frontend dependency leaks no staged goal"
+    (badExport.fatal && field badExport.response "error" == "internal" &&
+      (badExport.response.getObjVal? "units").toOption.isNone &&
+      (← get).nextId == frontendEntry.nextId &&
+      (← get).goalStates.size == frontendEntry.goalStates.size && !(← getEnv).contains `transferAx)
+  -- Continue the independent fault injection in the pre-frontend test state.
+  set frontendEntry
   let fatal ← runTransaction (command "stat") do
     throwError "unexpected failure"
   let after ← executeCommand (command "stat")

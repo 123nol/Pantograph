@@ -386,6 +386,7 @@ def collectTacticsFromCompilationStep (step : CompilationStep)
 structure InfoWithContext where
   info: Elab.Info
   context?: Option Elab.ContextInfo := .none
+  prefixEnv? : Option Environment := none
 
 private def collectSorrysInTree (t : Elab.InfoTree) : List InfoWithContext :=
   let infos := findAllInfo t none fun i => match i with
@@ -400,7 +401,7 @@ private def collectSorrysInTree (t : Elab.InfoTree) : List InfoWithContext :=
 -- NOTE: Plural deliberately not spelled "sorries"
 @[export pantograph_frontend_collect_sorrys_m]
 def collectSorrys (step: CompilationStep) : List InfoWithContext :=
-  step.trees.bind collectSorrysInTree
+  (step.trees.bind collectSorrysInTree).map fun i => { i with prefixEnv? := some step.before }
 
 
 
@@ -409,23 +410,28 @@ Since we cannot directly merge `MetavarContext`s, we have to get creative. This
 function duplicates frozen mvars in term and tactic info nodes, and add them to
 the current `MetavarContext`.
 -/
-@[export pantograph_frontend_sorrys_to_goal_state]
-def sorrysToGoalState (sorrys : List InfoWithContext) : MetaM GoalState := do
+def exportSorrys (sorrys : List InfoWithContext) : MetaM (GoalState × Bool) := do
   assert! !sorrys.isEmpty
-  let goalsM := sorrys.mapM λ i => do
-    match i.info with
-    | .ofTermInfo termInfo  => do
-      let mvarId ← MetaTranslate.translateMVarFromTermInfo termInfo i.context?
-      return [mvarId]
-    | .ofTacticInfo tacticInfo => do
-      MetaTranslate.translateMVarFromTacticInfoBefore tacticInfo i.context?
-    | _ => panic! "Invalid info"
-  let goals := (← goalsM.run {} |>.run' {}).bind id
+  let goalsM := sorrys.mapM λ i =>
+    withTheReader MetaTranslate.Context (fun ctx => { ctx with prefixEnv? := i.prefixEnv? }) do
+      match i.info with
+      | .ofTermInfo termInfo  => do
+        let mvarId ← MetaTranslate.translateMVarFromTermInfo termInfo i.context?
+        return [mvarId]
+      | .ofTacticInfo tacticInfo => do
+        MetaTranslate.translateMVarFromTacticInfoBefore tacticInfo i.context?
+      | _ => panic! "Invalid info"
+  let (translated, state) ← goalsM.run {} |>.run {}
+  let goals := translated.bind id
   let root := match goals with
     | [] => panic! "This function cannot be called on an empty list"
     | [g] => g
     | _ => { name := .anonymous }
-  GoalState.createFromMVars goals root
+  return (← GoalState.createFromMVars goals root, state.expanded > 0)
+
+@[export pantograph_frontend_sorrys_to_goal_state]
+def sorrysToGoalState (sorrys : List InfoWithContext) : MetaM GoalState :=
+  return (← exportSorrys sorrys).1
 
 
 
